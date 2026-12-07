@@ -6,11 +6,11 @@
 
 **Review scope:** An independent review of all 12 changed files. I also read two consumers of this PR's interface as context: the TheRock job that runs it ([ROCm/TheRock#10154](https://github.com/ROCm/TheRock/pull/10154) at `6977312be6d`) and the follow-on [#16456](https://github.com/ROCm/rocm-libraries/pull/16456) at `16834606baf`. For timing evidence, I used the draft [#14411](https://github.com/ROCm/rocm-libraries/pull/14411), an earlier experiment with the same gfx1250 suite under rocjitsu, and its hosted run at `31c1359b9de`. I did not read the PR's discussion. I did not run the emulator myself.
 
-**Suggestion branch:** `review/pr16384-suggestions`, based on `a7daec2db5b`; it is local only.
+**Suggestion branch:** Based on `a7daec2db5b`. [review/pr16384-suggestions](https://github.com/newling/rocm-libraries/tree/review/pr16384-suggestions)
 
 | Commit | Item |
 | --- | --- |
-| `c9c21635df2` | An explicit worker count drops the memory cap |
+| [`c9c21635df2`](https://github.com/newling/rocm-libraries/commit/c9c21635df24c409641cc34f2576629161096293) | An explicit worker count drops the memory cap |
 
 ## Tests
 
@@ -44,7 +44,7 @@ The same override also handles invalid values poorly:
 
 TheRock's `pytest_runner.py` ignores all three values, but it never sees them, because the launcher always re-exports its own value.
 
-**Fix (`c9c21635df2`):** `split_cpus` takes the requested count in place of the default count, and memory still caps the result. The launcher prints a line when it runs fewer workers than requested. A value that is not a positive integer raises a usage error. The new tests cover 16 workers requested on 128 cores with 64 GiB (expecting 6 workers × 21 threads) and the three invalid values.
+**Fix ([`c9c21635df2`](https://github.com/newling/rocm-libraries/commit/c9c21635df24c409641cc34f2576629161096293)):** `split_cpus` takes the requested count in place of the default count, and memory still caps the result. The launcher prints a line when it runs fewer workers than requested. A value that is not a positive integer raises a usage error. The new tests cover 16 workers requested on 128 cores with 64 GiB (expecting 6 workers × 21 threads) and the three invalid values.
 
 ### The launcher's defaults do not fit the TheRock job this PR documents
 
