@@ -4,9 +4,9 @@ This is a review from an agent with an automatic prompt from the reviewer
 
 - Reviewed head `b04f760fb58b865dcd6ad452f5456e1cb0beac16` on merge base `2ff0bc6f723a62155b855d5917c8c3917f135663`.
 - Follow-up correctness review. It accounts for the earlier [changes-requested review](https://github.com/ROCm/rocm-systems/pull/17809#pullrequestreview-6243192444) and the [first agent review](https://github.com/newling/agent-public-reviews/blob/cbc0724747184db352e2a5fe0d8d31d28e627851/rocm-systems/review_pr17809.md), both made at `6dca87ab`. The first two commits are unchanged by the rebase, so this pass concentrates on `b04f760` and how it interacts with the descriptor paths it touches.
-- The local suggestion branch `review/pr17809-v2-suggestions` is based on the reviewed head. It is not yet published.
-  - `a46e5254bdd` keeps a lingering socket's close outside the fd locks when `dup2` replaces it.
-  - `a62b2cf0cac` adds cancellation tests that reach the deferred paths.
+- The suggestion branch is based on the reviewed head. [Suggestion branch](https://github.com/newling/rocm-systems/tree/review/pr17809-v2-suggestions) · [Combined diff](https://github.com/newling/rocm-systems/compare/b04f760fb58b865dcd6ad452f5456e1cb0beac16...a62b2cf0cac3a738af6ea56473606756fc32335c)
+  - [`a46e5254bdd`](https://github.com/newling/rocm-systems/commit/a46e5254bdd58806d6c30ca5449b4bbc8facc905) keeps a lingering socket's close outside the fd locks when `dup2` replaces it.
+  - [`a62b2cf0cac`](https://github.com/newling/rocm-systems/commit/a62b2cf0cac3a738af6ea56473606756fc32335c) adds cancellation tests that reach the deferred paths.
 
 ## Tests
 
@@ -36,7 +36,7 @@ The second commit lets other descriptors make progress while `close()` lingers o
 
 The develop baseline already had a close stall here, because it held its DRM lifecycle lock across the call. This PR also takes `init_mutex_` through `lock_fixed_target` and publishes local KFD opens under the lifecycle lock. A second `open("/dev/kfd")` during the lingering `dup2` took 0.00 s on develop and 2.83 s on the PR head. [Lock scope](https://github.com/ROCm/rocm-systems/blob/b04f760fb58b865dcd6ad452f5456e1cb0beac16/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp#L5899-L5922) · [Fixed-target lock](https://github.com/ROCm/rocm-systems/blob/b04f760fb58b865dcd6ad452f5456e1cb0beac16/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp#L1168-L1173) · [Close-side precedent](https://github.com/ROCm/rocm-systems/blob/b04f760fb58b865dcd6ad452f5456e1cb0beac16/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp#L1527-L1542)
 
-The fix holds one extra reference to a socket target just before the kernel operation and closes it with a raw syscall after unlocking. The calling thread still blocks for the linger, as it would with native `dup2`, but now no interposer lock is held. If the process is at its descriptor limit, the extra reference cannot be taken and the call falls back to the current behavior. `LingeringDup2TargetDoesNotBlockOtherCloses` checks that an unrelated close returns while the `dup2` is still lingering. With the fix removed, that test fails in 5.3 s. Fix commit: `a46e5254bdd`.
+The fix holds one extra reference to a socket target just before the kernel operation and closes it with a raw syscall after unlocking. The calling thread still blocks for the linger, as it would with native `dup2`, but now no interposer lock is held. If the process is at its descriptor limit, the extra reference cannot be taken and the call falls back to the current behavior. `LingeringDup2TargetDoesNotBlockOtherCloses` checks that an unrelated close returns while the `dup2` is still lingering. With the fix removed, that test fails in 5.3 s. [Fix commit](https://github.com/newling/rocm-systems/commit/a46e5254bdd58806d6c30ca5449b4bbc8facc905)
 
 ### Exercise cancellation while close or dup2 is actually waiting
 
@@ -47,7 +47,7 @@ The fix holds one extra reference to a socket target just before the kernel oper
 - `CancelledLingeringCloseReleasesItsNumber` cancels a thread during its lingering `close()`. It then requires the thread to end cancelled and a later `dup2` onto that number to complete.
 - `CancelledDup2WaitingForCloseCompletes` cancels a `dup2` while it waits for another thread's lingering close of its target. It then requires the `dup2` to complete before the cancellation takes effect.
 
-Both tests hang without the guards and pass with them. They join the existing non-TSan list next to the author's test. Fix commit: `a62b2cf0cac`.
+Both tests hang without the guards and pass with them. They join the existing non-TSan list next to the author's test. [Fix commit](https://github.com/newling/rocm-systems/commit/a62b2cf0cac3a738af6ea56473606756fc32335c)
 
 ## Suggestions
 
