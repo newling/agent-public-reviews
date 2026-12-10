@@ -9,9 +9,9 @@
 
 | Item | Commit |
 | --- | --- |
-| A float32 attribute value outside float32's range is stored as an infinity, or raises `RuntimeError` | [`9ffad92cc2f`](https://github.com/newling/rocm-libraries/commit/9ffad92cc2fa5c3b20575a47854a8b53e4803b9a) |
-| The leak test fails when `HIPBLASLT_PY_LIBRARY` is set | [`9f4d4011c8e`](https://github.com/newling/rocm-libraries/commit/9f4d4011c8e113d753ab7a56b51ec197413eb41b) |
-| Check enum membership against the bound Python enum (suggestion) | [`16a7288b6fc`](https://github.com/newling/rocm-libraries/commit/16a7288b6fca8e46a045628622bb87492402135f) |
+| Refuse float32 attribute values outside float32's range | [`9ffad92cc2f`](https://github.com/newling/rocm-libraries/commit/9ffad92cc2fa5c3b20575a47854a8b53e4803b9a) |
+| Drop the library override from the leak test's child process | [`9f4d4011c8e`](https://github.com/newling/rocm-libraries/commit/9f4d4011c8e113d753ab7a56b51ec197413eb41b) |
+| Check enum membership against the bound Python enum | [`16a7288b6fc`](https://github.com/newling/rocm-libraries/commit/16a7288b6fca8e46a045628622bb87492402135f) |
 
 ## Tests
 
@@ -23,11 +23,15 @@ Two mutation checks support the existing tests. With the `close()` in `Handle::H
 
 The three commits taken from the first review are identical to the suggestion commits (checked with `git range-diff`), and the rebased earlier commits differ only in the `enums.cpp` conflict resolution. The new leak test is a real regression test: it measures device memory in fresh processes and fails without the cleanup. The descriptor design is unchanged and still sound. Each attribute's width comes from one table, unknown attributes are refused, and the round-trip values only survive the right width.
 
-The remaining findings are at the edges of the attribute contract and the new test. The float32 path is the one setter branch that doesn't apply the PR's "doesn't fit means `ValueError`" rule. The new test assumes the library override isn't set. The new commit also adds a second C++ registry, though the bound Python enums already hold the values it records.
+I found no defects that need fixing before merge. The three suggestions are small consistency and simplification changes. The float32 path is the one setter branch that doesn't apply the PR's "doesn't fit means `ValueError`" rule. The new test assumes the library override isn't set, unlike the other tests that start a child process. The new commit also adds a second C++ registry, though the bound Python enums already hold the values it records.
 
 ## Actionable items
 
-### A float32 attribute value outside float32's range is stored as an infinity, or raises `RuntimeError`
+None.
+
+## Suggestions
+
+### Refuse float32 attribute values outside float32's range
 
 [`csrc/descriptors.cpp:379`](https://github.com/ROCm/rocm-libraries/blob/021ab244d5feb11d462f063dde64459c8893bd52/projects/hipblaslt/python/csrc/descriptors.cpp#L379)
 
@@ -39,19 +43,17 @@ d.set_attribute(MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, 2**128)   # accepted, stor
 d.set_attribute(MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, 10**400)  # RuntimeError: std::bad_cast
 ```
 
-Both `float32` attributes (`EPILOGUE_ACT_ARG0_EXT` and `ARG1_EXT`) are write-only in the pinned nightly, so a caller can't even read back the infinity to notice.
+The practical effect is small. Only the two activation arguments are float32, a finite value above float32's range most likely means "very large", and the oversized integer still raises, just with an unexpected exception type. Applying the same rule as the integer kinds would make the setter's contract hold for every kind.
 
-Fixed in [`9ffad92cc2f`](https://github.com/newling/rocm-libraries/commit/9ffad92cc2fa5c3b20575a47854a8b53e4803b9a). A finite value that would round to an infinity, or an integer too large for a double, now raises `ValueError` with the same "doesn't fit in ... storage" wording as the integer kinds. Explicit infinities and NaNs are still written as given, since an activation argument such as a clamp bound may legitimately be infinite. So is `3.4028235e38`, the printed float32 maximum, which rounds down to it. The commit adds the two refused cases to `test_wrong_python_values_are_refused` and a short test of the accepted edge values.
+[`9ffad92cc2f`](https://github.com/newling/rocm-libraries/commit/9ffad92cc2fa5c3b20575a47854a8b53e4803b9a) does that. A finite value that would round to an infinity, or an integer too large for a double, raises `ValueError` with the same "doesn't fit in ... storage" wording as the integer kinds. Explicit infinities and NaNs are still written as given, since an activation argument such as a clamp bound may legitimately be infinite. So is `3.4028235e38`, the printed float32 maximum, which rounds down to it. The commit adds the two refused cases to `test_wrong_python_values_are_refused` and a short test of the accepted edge values.
 
-### The leak test fails when `HIPBLASLT_PY_LIBRARY` is set
+### Drop the library override from the leak test's child process
 
 [`tests/test_handle.py:120`](https://github.com/ROCm/rocm-libraries/blob/021ab244d5feb11d462f063dde64459c8893bd52/projects/hipblaslt/python/tests/test_handle.py#L120)
 
-`_held_after_first_handle` runs its child with the parent's environment. With `HIPBLASLT_PY_LIBRARY` set, which the README documents as the way to use a specific hipBLASLt build, `check_loaded_version` returns early by design, the simulated mismatch never warns, and the child fails its own assertion. Running the suite with the override pointing at the pinned nightly's own `libhipblaslt.so.1` gave one failure, this test, with `AssertionError: the version check didn't raise`. `_child()` in the same file already removes the override for the same reason.
+`_held_after_first_handle` runs its child with the parent's environment. With `HIPBLASLT_PY_LIBRARY` set, `check_loaded_version` returns early by design, so the simulated mismatch never warns and the child fails its own assertion. Running the suite with the override pointing at the pinned nightly's own `libhipblaslt.so.1` gave one failure, this test, with `AssertionError: the version check didn't raise`. No CI lane sets the override, and the README doesn't describe running the tests with it, so this only affects a developer who has it exported. `_child()` in the same file already removes it from its child process.
 
-Fixed in [`9f4d4011c8e`](https://github.com/newling/rocm-libraries/commit/9f4d4011c8e113d753ab7a56b51ec197413eb41b), which drops the override from the child's environment. With the override set, the suite then gives 278 passed, 15 skipped and 1 xfailed.
-
-## Suggestions
+[`9f4d4011c8e`](https://github.com/newling/rocm-libraries/commit/9f4d4011c8e113d753ab7a56b51ec197413eb41b) does the same here. With the override set, the suite then gives 278 passed, 15 skipped and 1 xfailed.
 
 ### Check enum membership against the bound Python enum
 
