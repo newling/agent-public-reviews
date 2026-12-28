@@ -2,7 +2,7 @@
 
 **PR reviewed:** [ROCm/rocm-systems#19065](https://github.com/ROCm/rocm-systems/pull/19065)
 
-Independent review of `5e3112b08962` on `8b20ccf59e38`. The suggestion branch starts at the submitted head. [Suggestion branch](https://github.com/newling/rocm-systems/tree/review/pr19065-suggestions)
+Independent review of `5e3112b08962` on `8b20ccf59e38`. The two suggestion commits change four files (+59/-6) relative to the submitted head. [Suggestion branch](https://github.com/newling/rocm-systems/tree/review/pr19065-suggestions) · [Combined diff against the submitted PR head](https://github.com/newling/rocm-systems/compare/5e3112b08962054e80a42f17dca3ec9d15c9599e...38c85f3131b538df45b4195da965f601458183d0)
 
 ## Tests
 
