@@ -39,6 +39,42 @@ The declaration is assigned per generator class: every valid VOPD pair, every de
 
 Memory-wait checking is on by default, so this path runs in ordinary emulation. The description's timings were taken against `914883fccd9e`, before #19181 added the decode-time short-span probe. That probe now also applies to newly declared forms whose operands fit within eight registers, and both changes shorten the same per-instruction check. The gain over current develop is therefore unknown. The changes the description recommended landing first (#19057, #19061 and #19063) have also merged, so the gfx1100 FP32 VALU case can now be rechecked as the description proposes.
 
+### Optional follow-up: declare other register-explicit instructions
+
+The CDNA5 machine-readable ISA marks only EXEC, SCC, M0, VCC and PC as implicit operands. The instructions below name every other register they access, but none is declared at the reviewed head. The counts are static occurrences in the 140 gfx1250 TensileLite code objects of the [test corpus](https://github.com/ROCm/rocjitsu-test-corpus/tree/b7fd094ada7cfc6b0f070943353ad3ac9164199d/corpus/tensile/artifacts), about 18.9 million instructions in total. They are not weighted by execution, so counting exact-check entries per opcode during a model run would rank them better. [CDNA5 XML](https://github.com/ROCm/rocm-systems/blob/bc14c3d2257b7a82e3cbccc63c9d492675138800/shared/machine-readable-isa/isa/amdgpu_isa_cdna5.xml)
+
+| Instructions | Path at the reviewed head | Static count in the corpus GEMMs |
+| --- | --- | ---: |
+| Buffer loads and stores | Listed-vector probe, but the exact check whenever a scalar result is pending | 881,815 |
+| SWMMAC whose accumulator is no wider than its result | Listed-vector probe, but the exact check whenever a scalar result is pending | 39,278 |
+| `V_CVT_PK_BF16_F32`, `V_CVT_PK_F16_F32` | Exact check whenever a memory result is pending | 115,780 |
+| `V_FMA_MIX*` | Exact check whenever a memory result is pending | 67,792 |
+| `V_READFIRSTLANE_B32` | Quick probe only while a scalar result is also pending. The scalar rule special-cases it, but it lacks `DIRECT_REGISTER_ACCESSES`. | 46,528 |
+| `DS_LOAD_TR*`, `GLOBAL_LOAD_TR*` | Exact check whenever a memory result is pending | 3,966 (DS only) |
+| Async global-LDS transfers, 16-bit packed arithmetic, `V_CVT_SCALEF32_*`, `V_BITOP3_*`, `V_MBCNT_*`, `V_MAD_NC_U64_U32`, `V_PERMLANE*`, `V_CMPX_*` | Exact check whenever a memory result is pending | Not used by these GEMMs |
+| Global, buffer and flat atomics, returning DS atomics, scratch and flat transfers | Exact check whenever a memory result is pending | Not used by these GEMMs |
+
+These GEMMs contain no global loads, stores or VOPD, so of this PR's declarations they reach only packed FP32 add and multiply (223,840), dense WMMA and a few tensor transfers. `V_MOVREL*`, `V_SWAPREL_B32`, the block transfers and the cluster loads take an M0-dependent register or lane set and should stay on the exact path.
+
+### Optional follow-up: out-of-range CDNA5 sources
+
+Independent of this PR. The CDNA5 ISA (section 3.3.2.2) specifies that an out-of-range VALU source reads as VGPR0, and that an out-of-range VOPD source reads VGPR (address % 4). On CDNA5 the emulator reads zero instead. RDNA1 and RDNA2 use VGPR0, and RDNA3.5 applies the VOPD rule. In a local probe, a CDNA5 wave owned 16 VGPRs with `v[r] = 100.0 + r`:
+
+- `v_add_f32_e32 v2, v22, v1` wrote 101.0. The ISA expects 201.0, reading `v0`.
+- `v_dual_add_f32 v4, v22, v5 :: v_dual_mov_b32 v7, v1` wrote `v4` = 105.0. The ISA expects 207.0, reading `v2`.
+
+The listed-vector probe already sends out-of-range indices to the exact check, so this PR's fast path is unaffected. Execution and the exact check, however, cannot protect the register the hardware reads. Only programs that read past their VGPR allocation are affected. [VGPR0 fallback selection](https://github.com/ROCm/rocm-systems/blob/bc14c3d2257b7a82e3cbccc63c9d492675138800/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/vm/amdgpu/cu/register_access.h#L1950)
+
 ## Commentary
+
+I also compared the declarations with the public [CDNA5 ISA](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf) (27-July-2026) and its XML. Apart from the out-of-range rule above, no declared instruction accesses a register outside its listed operands and EXEC, VCC, SCC and M0. These checks matched:
+
+- VOPD and VOPD3 apply each VGPR-MSB field to both slots. FMAMK's second source uses the SRC2 bits, and accumulating forms use the DST bits (section 3.3.2.3; the VOPD rows of that table are in the PDF).
+- VOPD3 `V_DUAL_CNDMASK_B32` can take any SGPR as its select (section 7.8.1). The decoder lists it as an explicit operand.
+- Each WMMA scale selector chooses lanes 0-15 or 16-31, except that the 32-row F4 A scale uses all 32 lanes. Scale sources ignore VGPR-MSB, read only bits [7:0] of an SGPR and treat inline zero as 0x7F (section 7.12.6.2). Bit 2 of each scale OPSEL field is a reuse hint, not a selector, as `scale_selection()` assumes.
+- F8, F6 and F4 factors occupy 16, 12 and 8 VGPRs, and `V_WMMA_BF16F32_16X16X32_BF16` takes an eight-VGPR F32 C.
+- Tensor instructions read two or four SGPR descriptor groups and no VGPRs (section 10.11.1).
+- Global transfers use a 64-bit VGPR address, or an SGPR base with a 32-bit VGPR offset (section 10.2).
+- VCC shares SGPR storage only on CDNA3, so the condition-register gate does not disable the new path on gfx1250.
 
 The scaled WMMA scale lanes also hold under the register borrowing from #19058. For 32-bit scales, when nothing observes register access, the handler passes the whole packed scale VGPRs to the arithmetic kernel along with the selected half in `controls`. A local probe ran both scaled matrix shapes with all four half selections. Changing every unselected scale lane left the result bit-identical, changing one selected lane changed it, and the borrowed result matched the observed per-lane path, which zeroes unselected lanes. The scoreboard therefore protects exactly the scale lanes that affect the result.
